@@ -756,10 +756,53 @@ function saveManual(){
       });
       all[dk]=day; localStorage.setItem(sk,JSON.stringify(all));
       buildMensual();
+      // Sincronizar este día a Firebase para que carga/retiro/gan/perd (y por lo
+      // tanto el cálculo de SUELDO por asistencia) se puedan leer igual desde
+      // cualquier navegador, no solo desde el que cargó los datos.
+      syncManualTurnoAFirebase(sk, dk, day);
     }catch(e){}
   });
   // Sincronizar sueldos y bonificaciones a Firebase para planilla de retiros
   syncSueldosRetiros();
+}
+
+async function syncManualTurnoAFirebase(sk, dk, day){
+  try{
+    await setDoc(doc(db, 'manual_turnos', `${sk}__${dk}`), {
+      storeKey: sk,
+      fecha: dk,
+      day,
+      updated: new Date().toISOString()
+    });
+  }catch(e){ console.warn('No se pudo sincronizar manual_turnos a Firebase:', sk, dk, e); }
+}
+
+// Trae de Firebase los datos manuales (carga, retiro, ganancia, pérdida, etc.)
+// de TODOS los días y los combina con localStorage, igual que ya se hace con
+// turnosData. Así el cálculo de SUELDO por asistencia (35.000 por turno con
+// datos cargados) da el mismo resultado sin importar desde qué navegador se
+// consulte la planilla.
+async function refreshManualFromFirebase(){
+  try{
+    const snap = await getDocs(collection(db, 'manual_turnos'));
+    const bySk = {};
+    snap.forEach(docSnap=>{
+      const data = docSnap.data();
+      if(!data || !data.storeKey || !data.fecha || !data.day) return;
+      if(!bySk[data.storeKey]) bySk[data.storeKey] = {};
+      bySk[data.storeKey][data.fecha] = data.day;
+    });
+    STORE_KEYS.forEach(sk=>{
+      const local = getAllManual(sk);
+      const remote = bySk[sk] || {};
+      // Firebase es la base (fuente compartida); si este mismo navegador tiene
+      // un día editado más recientemente y aún no sincronizado, prevalece lo local.
+      const merged = Object.assign({}, remote, local);
+      localStorage.setItem(sk, JSON.stringify(merged));
+    });
+    buildMensual();
+    if(typeof mostrandoComparativa!=='undefined' && mostrandoComparativa) buildComparativa();
+  }catch(e){ console.warn('No se pudo cargar manual_turnos desde Firebase:', e); }
 }
 
 async function syncSueldosRetiros(){
@@ -2318,10 +2361,12 @@ loadManual();
 initDate();
 buildTable();
 refreshFromTurnos();
+refreshManualFromFirebase();
 loadGanPerdFromFirebase(dateKey(currentDate));
 loadGastoGus(dateKey(currentDate));
 setTimeout(resyncSueldosMes, 3000);
 setInterval(refreshFromTurnos, 30000); // cada 30 segundos
+setInterval(refreshManualFromFirebase, 30000); // cada 30 segundos
 setInterval(resyncSueldosMes, 600000);
 updateFiltroLabels();
 function toggleGgTooltip(iconEl){
